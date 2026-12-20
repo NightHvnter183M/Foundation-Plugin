@@ -74,7 +74,8 @@ public class TeamDestroyTracker {
         }
         announceDestroyed(victimTeam, destroyer);
         if (destroyer != null) {
-            PointsManager.pointCounter(destroyer, victimTeam);
+            int points = PointsManager.pointCounter(destroyer, victimTeam);
+            BattleLog.onDestroyed(victimTeam, destroyer, points);
         }
         killTeam(victimTeam);
     }
@@ -90,6 +91,7 @@ public class TeamDestroyTracker {
         // Release the id before destroying the remaining shards, which also fire CoreChangeEvent.
         TeamInfo info = Cache.teamsInfo.remove(team);
         lastHits.remove(team);
+        BattleLog.forgetTeam(team);
         for (var entry : Cache.teamsInfo) entry.value.forgetAttacker(team);
 
         team.data().destroyToDerelict();
