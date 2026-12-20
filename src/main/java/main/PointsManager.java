@@ -84,9 +84,10 @@ public class PointsManager {
         return attacker != team && TeamInfo.isPlayerTeam(attacker) && TeamDestroyTracker.hasMainCore(attacker) ? attacker : null;
     }
 
-    public static void pointCounter(Team teamDestroyer, Team teamVictim) {
-        if (teamDestroyer == null || teamDestroyer == teamVictim) return;
-        if (!Cache.teamsInfo.containsKey(teamDestroyer) || !TeamDestroyTracker.hasMainCore(teamDestroyer)) return;
+    /** Gives the destroyer's players their points; returns the points each one got (0 if none). */
+    public static int pointCounter(Team teamDestroyer, Team teamVictim) {
+        if (teamDestroyer == null || teamDestroyer == teamVictim) return 0;
+        if (!Cache.teamsInfo.containsKey(teamDestroyer) || !TeamDestroyTracker.hasMainCore(teamDestroyer)) return 0;
 
         float pointsDestroyer = calculateTeamRating(teamDestroyer);
         // A team is worth the best rating it has had, not what is left of it at the end
@@ -97,7 +98,7 @@ public class PointsManager {
         }
 
         int players = Groups.player.count(p -> p.team() == teamDestroyer);
-        if (players == 0) return;
+        if (players == 0) return 0;
         int finalPoints = reward(pointsVictim, pointsDestroyer, players);
 
         Seq<LeaderBoardManager.PointsEntry> entries = new Seq<>();
@@ -109,6 +110,12 @@ public class PointsManager {
                 if (player != null) player.sendMessage(Localisation.local(player, "teamEliminationMessage") + " " + entry.points());
             }
         });
+        return finalPoints;
+    }
+
+    /** A team's current strength: cores and units, the same score the points use. */
+    public static float teamRating(Team team) {
+        return calculateTeamRating(team);
     }
 
     static int reward(float victim, float destroyer, int players) {

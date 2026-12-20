@@ -53,6 +53,7 @@ public class Main extends Plugin {
         PayloadWeapons.init();
         PayloadCapacity.init();
         LeaderBoardManager.init();
+        BattleLog.init();
         Blocks.coreShard.unitCapModifier = 1;
         Blocks.coreFoundation.unitCapModifier = 2;
         Blocks.coreNucleus.unitCapModifier = 4;
@@ -317,6 +318,14 @@ public class Main extends Plugin {
             Restart.doRestart();
         };
 
+        CommandHandler.CommandRunner<Player> battleLogCom = (args, player) -> {
+            if (!player.admin()) {
+                player.sendMessage("[red]Access denied.");
+                return;
+            }
+            BattleLogMenu.show(player);
+        };
+
         CommandHandler.CommandRunner<Player> cTeamCom = (args, player) -> {
             if (!player.admin()) {
                 player.sendMessage("[red]Access denied.");
@@ -355,6 +364,7 @@ public class Main extends Plugin {
         addCommand(handler, "Payload update vote/Голосование за работу груза", payloadCom, "payload");
         addCommand(handler, "[ADMIN ONLY]Force restart the game", forceCom, "forcerestart", "frestart", "force");
         addCommand(handler,"<teamID> [player]" , "[ADMIN ONLY] Changes specified player's team.(Yours if player is unspecified.)", cTeamCom, "cteam", "changeteam");
+        addCommand(handler, "[ADMIN ONLY] Spawn-kill battle log", battleLogCom, "battlelog");
         handler.register("help", "[page]", "Commands", this::sendHelp);
     }
     private static void spectateCommand(Player player) {
@@ -381,6 +391,7 @@ public class Main extends Plugin {
     @Override
     public void registerServerCommands(CommandHandler handler) {
         handler.register("restart", "Restarts the game", args -> Restart.doRestart());
+        handler.register("cbattlelog", "[page|show] [number]", "Battle log of spawn kills: a page of the list, or 'show <#>' for one entry", BattleLog::consoleCommand);
     }
 
     // creating a new team; null if every player team id is taken
