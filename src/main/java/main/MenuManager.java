@@ -1,7 +1,7 @@
 package main;
 
 import arc.struct.ObjectIntMap;
-import arc.struct.ObjectSet;
+import arc.struct.ObjectMap;
 import arc.struct.Seq;
 import arc.util.Strings;
 import mindustry.game.Team;
@@ -34,7 +34,7 @@ public class MenuManager {
     };
 
     private static BuilderMenu teamMenu, leaderboardMenu, guideMenu;
-    private static final ObjectSet<String> confirmingSurrender = new ObjectSet<>();
+    private static final ObjectMap<String, TeamInfo> confirmingSurrender = new ObjectMap<>();
     private static final ObjectIntMap<String> guidePages = new ObjectIntMap<>();
 
     public static void init() {
@@ -58,7 +58,14 @@ public class MenuManager {
         confirmingSurrender.clear();
     }
 
+    public static void confirmSurrender(Player p) {
+        if (Resources.roundEnding || !isLeader(p)) return;
+        confirmingSurrender.put(p.uuid(), Cache.teamsInfo.get(p.team()));
+        showTeamPanel(p);
+    }
+
     public static void showTeamPanel(Player p) {
+        if (Resources.roundEnding) return;
         teamMenu.show(p, local(p, "uiTeamsTitle"), table()
                 .add(pane().id("teams").align("top").width(Ui.PANE_WIDTH).growY().add(teamContent(p))));
     }
@@ -68,7 +75,7 @@ public class MenuManager {
     }
 
     private static void refreshTeamPanels(Player except) {
-        Groups.player.each(p -> p != except, p -> teamMenu.update(p, "teams", table().add(teamContent(p))));
+        Groups.player.each(p -> p != except && teamMenu.isOpen(p), p -> teamMenu.update(p, "teams", table().add(teamContent(p))));
     }
 
     private static TableBuilder teamContent(Player p) {
@@ -120,7 +127,7 @@ public class MenuManager {
         }
 
         if (inTeam) {
-            if (confirmingSurrender.contains(p.uuid())) {
+            if (leader && confirmingSurrender.get(p.uuid()) == info) {
                 t.add(label("[scarlet]" + local(p, "uiSurrenderConfirm")).wrap().labelAlign("center").width(WIDTH).padTop(16f)).row();
                 TableBuilder yesNo = table();
                 yesNo.add(button("[scarlet]" + local(p, "uiBtnSurrenderYes")).style("flatt").clicked("surrender-yes").width(WIDTH / 2f - 2f).height(BUTTON_HEIGHT));
@@ -155,7 +162,7 @@ public class MenuManager {
     }
 
     private static void teamAction(Player p, String action, MenuResult result) {
-        if (action == null) return;
+        if (Resources.roundEnding || action == null) return;
         int split = action.indexOf(':');
         String verb = split < 0 ? action : action.substring(0, split);
         String arg = split < 0 ? "" : action.substring(split + 1);
@@ -169,12 +176,14 @@ public class MenuManager {
             case "lead" -> makeLeader(p, playerByUuid(arg));
             case "leave" -> leave(p);
             case "surrender" -> {
-                if (isLeader(p)) confirmingSurrender.add(p.uuid());
+                if (isLeader(p)) confirmingSurrender.put(p.uuid(), Cache.teamsInfo.get(p.team()));
             }
             case "surrender-no" -> confirmingSurrender.remove(p.uuid());
             case "surrender-yes" -> {
-                confirmingSurrender.remove(p.uuid());
-                if (isLeader(p)) TeamDestroyTracker.surrenderTeam(p.team());
+                TeamInfo confirmed = confirmingSurrender.remove(p.uuid());
+                if (confirmed != null && confirmed == Cache.teamsInfo.get(p.team()) && confirmed.isLeader(p)) {
+                    TeamDestroyTracker.surrenderTeam(p.team());
+                }
             }
             default -> {
             }
@@ -206,18 +215,56 @@ public class MenuManager {
         Cache.teamRequests.remove(found.uuid());
         if (found.team() == p.team()) return;
 
-        Team oldTeam = found.team();
-        boolean wasLeader = isLeader(found);
-        found.team(p.team());
-        if (found.unit() != null) found.unit().kill();
+        changeTeam(found, p.team());
 
         p.sendMessage(local(p, "teamRequestsAccept") + " " + found.name);
         found.sendMessage(local(found, "teamRequestsAccepted") + " " + p.name);
         Call.infoToast(found.con, local(found, "uiToastJoined", Ui.colored(p.team(), p.name)), 4f);
-        // The leader of the old team left it: an online teammate takes over,
-        // and if nobody from that team is online, the team surrenders
-        if (wasLeader && passLeadership(oldTeam, found) == null) {
-            TeamDestroyTracker.surrenderTeam(oldTeam);
+    }
+
+    public static void changeTeam(Player p, Team team) {
+        changeTeam(p, team, false);
+    }
+
+    public static void adminChangeTeam(Player p, Team team) {
+        changeTeam(p, team, true);
+    }
+
+    // An admin move must not surrender a base with offline members.
+    private static void changeTeam(Player p, Team team, boolean adminMove) {
+        if (Resources.roundEnding || p.team() == team) return;
+        Team oldTeam = p.team();
+        boolean wasLeader = isLeader(p);
+        Cache.playerTeams.remove(p.uuid());
+        Cache.teamRequests.remove(p.uuid());
+        confirmingSurrender.remove(p.uuid());
+        if (!adminMove && p.unit() != null) p.unit().kill();
+        p.clearUnit();
+        p.team(team);
+        if (wasLeader && passLeadership(oldTeam, p) == null) {
+            if (adminMove) {
+                Cache.teamsInfo.get(oldTeam).clearLeader();
+                removeRequests(p.uuid());
+            } else {
+                TeamDestroyTracker.surrenderTeam(oldTeam);
+            }
+        }
+        claimLeadership(p);
+        refreshTeamPanels();
+    }
+
+    static void claimLeadership(Player p) {
+        TeamInfo info = Cache.teamsInfo.get(p.team());
+        if (info == null || info.getLeaderUuid() != null) return;
+        info.setLeader(p);
+        p.sendMessage(local(p, "teamLeaderLeftMessage"));
+    }
+
+    static void removeRequests(String leader) {
+        if (leader == null) return;
+        confirmingSurrender.remove(leader);
+        for (var it = Cache.teamRequests.entries(); it.hasNext(); ) {
+            if (leader.equals(it.next().value)) it.remove();
         }
     }
 
@@ -230,8 +277,7 @@ public class MenuManager {
 
     private static void kick(Player p, Player target) {
         if (target == null || target == p || !isLeader(p) || target.team() != p.team()) return;
-        target.team(Team.derelict);
-        if (target.unit() != null) target.unit().kill();
+        changeTeam(target, Team.derelict);
         p.sendMessage(local(p, "kickMenuKick") + " " + target.name);
         target.sendMessage(local(target, "kickMenuKicked"));
     }
@@ -250,8 +296,7 @@ public class MenuManager {
         if (!TeamInfo.isPlayerTeam(team)) return;
         if (isLeader(p) && passLeadership(team, p) == null) return;
 
-        p.team(Team.derelict);
-        if (p.unit() != null) p.unit().kill();
+        changeTeam(p, Team.derelict);
         p.sendMessage(local(p, "uiLeftTeam"));
     }
 
@@ -273,6 +318,7 @@ public class MenuManager {
         String oldLeader = info.getLeaderUuid();
         info.setLeader(newLeader);
         if (oldLeader == null) return;
+        confirmingSurrender.remove(oldLeader);
         for (var entry : Cache.teamRequests) {
             if (oldLeader.equals(entry.value)) Cache.teamRequests.put(entry.key, newLeader.uuid());
         }
@@ -321,7 +367,7 @@ public class MenuManager {
     }
 
     public static void showLeaderBoard(Player p) {
-        LeaderBoardManager.getTop(10, top -> LeaderBoardManager.getPlayerStats(p.uuid(), own -> {
+        LeaderBoardManager.getTop(25, top -> LeaderBoardManager.getPlayerStats(p.uuid(), own -> {
             if (!p.isAdded()) return; // left while the queries were running
             leaderboardMenu.show(p, local(p, "leaderboardTitle"), table()
                     .add(pane().id("board").align("top").width(Ui.PANE_WIDTH).growY().add(leaderboardContent(p, top, own))).row()

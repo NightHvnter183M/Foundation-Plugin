@@ -2,7 +2,6 @@ package main;
 
 import arc.Events;
 import arc.struct.ObjectMap;
-import arc.struct.ObjectSet;
 import arc.util.Time;
 import mindustry.content.Blocks;
 import mindustry.game.EventType;
@@ -18,26 +17,24 @@ public class TeamDestroyTracker {
 
     private static final float KILL_CREDIT_TIME = 60f * 30f;
     private static final ObjectMap<Team, LastHit> lastHits = new ObjectMap<>();
-    private static final ObjectSet<Team> destroyedTeams = new ObjectSet<>();
 
     private static final class LastHit {
         Team attacker;
+        TeamInfo attackerInfo;
         float time;
     }
 
     public static void init() {
 
-        Events.on(EventType.ResetEvent.class, e -> {
-            lastHits.clear();
-            destroyedTeams.clear();
-        });
+        Events.on(EventType.ResetEvent.class, e -> lastHits.clear());
 
         Events.on(EventType.BuildDamageEvent.class, event -> {
             if (!(event.build instanceof CoreBlock.CoreBuild) || event.source == null) return;
 
             Team attacker = event.source.team;
             Team victim = event.build.team;
-            if (attacker == victim || attacker == Team.derelict) return;
+            if (Resources.roundEnding || !Cache.teamsInfo.containsKey(victim) || attacker == victim) return;
+            if (attacker != state.rules.waveTeam && !Cache.teamsInfo.containsKey(attacker)) return;
 
             LastHit hit = lastHits.get(victim);
             if (hit == null) {
@@ -45,6 +42,7 @@ public class TeamDestroyTracker {
                 lastHits.put(victim, hit);
             }
             hit.attacker = attacker;
+            hit.attackerInfo = Cache.teamsInfo.get(attacker);
             hit.time = Time.time;
         });
 
@@ -52,9 +50,13 @@ public class TeamDestroyTracker {
             if (event.core == null) return;
 
             Team victimTeam = event.core.team;
-            if (victimTeam == Team.derelict) return;
+            TeamInfo info = Cache.teamsInfo.get(victimTeam);
+            if (Resources.roundEnding || !TeamInfo.isPlayerTeam(victimTeam) || info == null) return;
 
-            Time.runTask(1, () -> checkElimination(victimTeam));
+            // Wait for core upgrades to finish. A reset or another incarnation invalidates the check.
+            Time.run(1f, () -> {
+                if (!Resources.roundEnding && Cache.teamsInfo.get(victimTeam) == info) checkElimination(victimTeam);
+            });
         });
     }
 
@@ -63,25 +65,32 @@ public class TeamDestroyTracker {
     }
 
     private static void checkElimination(Team victimTeam) {
-        if (destroyedTeams.contains(victimTeam) || hasMainCore(victimTeam)) return;
+        if (hasMainCore(victimTeam)) return;
 
-        destroyedTeams.add(victimTeam);
         Team destroyer = findDestroyer(victimTeam);
+        if (destroyer == null) {
+            TeamInfo info = Cache.teamsInfo.get(victimTeam);
+            destroyer = PointsManager.surrenderCredit(victimTeam, info == null ? 0f : info.getRating());
+        }
         announceDestroyed(victimTeam, destroyer);
         if (destroyer != null) {
             PointsManager.pointCounter(destroyer, victimTeam);
         }
-        kill_team(victimTeam);
-        Time.run(60f, () -> destroyedTeams.remove(victimTeam));
+        killTeam(victimTeam);
     }
 
     private static Team findDestroyer(Team victimTeam) {
         LastHit hit = lastHits.remove(victimTeam);
         if (hit == null || Time.time - hit.time > KILL_CREDIT_TIME) return null;
+        if (hit.attacker != state.rules.waveTeam && Cache.teamsInfo.get(hit.attacker) != hit.attackerInfo) return null;
         return hit.attacker;
     }
 
-    public static void kill_team(Team team) {
+    private static void killTeam(Team team) {
+        // Release the id before destroying the remaining shards, which also fire CoreChangeEvent.
+        TeamInfo info = Cache.teamsInfo.remove(team);
+        lastHits.remove(team);
+        for (var entry : Cache.teamsInfo) entry.value.forgetAttacker(team);
 
         team.data().destroyToDerelict();
 
@@ -92,16 +101,7 @@ public class TeamDestroyTracker {
             }
         });
 
-        TeamInfo info = Cache.teamsInfo.get(team);
-        if (info != null) {
-            String leader = info.getLeaderUuid();
-            if (leader != null) {
-                for (var it = Cache.teamRequests.entries(); it.hasNext(); ) {
-                    if (leader.equals(it.next().value)) it.remove();
-                }
-            }
-            info.setLeaderUuid(null);
-        }
+        if (info != null) MenuManager.removeRequests(info.getLeaderUuid());
         for (var it = Cache.playerTeams.entries(); it.hasNext(); ) {
             if (it.next().value == team) it.remove();
         }
@@ -110,14 +110,14 @@ public class TeamDestroyTracker {
 
     public static void surrenderTeam(Team team) {
 
-        if (team == null || team == Team.derelict || destroyedTeams.contains(team)) {
-            return;
-        }
+        if (Resources.roundEnding || !TeamInfo.isPlayerTeam(team) || !Cache.teamsInfo.containsKey(team)) return;
 
-        destroyedTeams.add(team);
-        announceSurrender(team);
-        kill_team(team);
-        Time.run(60f, () -> destroyedTeams.remove(team));
+        Team winner = PointsManager.surrenderCredit(team, PointsManager.rating(team));
+        announceSurrender(team, winner);
+        if (winner != null) {
+            PointsManager.pointCounter(winner, team);
+        }
+        killTeam(team);
     }
 
     private static void announceDestroyed(Team victim, Team destroyer) {
@@ -132,15 +132,20 @@ public class TeamDestroyTracker {
         Groups.player.each(p -> {
             String text = byTeam ? local(p, "uiTeamDestroyedBy", destroyerName, victimName, victimLife, destroyerLife)
                     : byWaves ? local(p, "uiTeamDestroyedByWaves", victimName, victimLife)
-                    : local(p, "uiTeamDestroyed", victimName, victimLife);
-            p.sendMessage("[#8B008B]" + Iconc.modePvp + "[] " + text);
+                      : local(p, "uiTeamDestroyed", victimName, victimLife);
+            p.sendMessage("[scarlet]" + Iconc.modePvp + "[] " + text);
         });
     }
 
-    private static void announceSurrender(Team team) {
+    private static void announceSurrender(Team team, Team winner) {
         if (!TeamInfo.isPlayerTeam(team)) return;
         String name = Ui.teamTitle(team), life = Ui.duration(lifetime(team));
-        Groups.player.each(p -> p.sendMessage("[lightgray]" + Iconc.modePvp + "[] " + local(p, "uiTeamSurrendered", name, life)));
+        if (winner == null) {
+            Groups.player.each(p -> p.sendMessage("[lightgray]" + Iconc.modePvp + "[] " + local(p, "uiTeamSurrendered", name, life)));
+            return;
+        }
+        String winnerName = Ui.teamTitle(winner), winnerLife = Ui.duration(lifetime(winner));
+        Groups.player.each(p -> p.sendMessage("[scarlet]" + Iconc.modePvp + "[] " + local(p, "uiTeamSurrenderedTo", winnerName, name, life, winnerLife)));
     }
 
     private static int lifetime(Team team) {

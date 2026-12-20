@@ -1,22 +1,31 @@
 package main;
 
+import arc.struct.ObjectFloatMap;
 import arc.util.Strings;
 import mindustry.game.Team;
 import mindustry.gen.Player;
 
 import static mindustry.Vars.state;
-///Now TeamInfo contains team life duration
+
 public class TeamInfo {
 
     public static final int FIRST_PLAYER_TEAM_ID = 7;
+
     private String leaderUuid;
     private String leaderName;
-    private final double createdTick = state.tick;
+    private final double createdTick;
     private float rating;
+    private float maxRating;
+    private final ObjectFloatMap<Team> losses = new ObjectFloatMap<>();
 
     public TeamInfo(Player leader) {
-        leaderUuid = leader.uuid();
-        leaderName = Strings.stripColors(leader.name);
+        this(leader.uuid(), leader.name, state.tick);
+    }
+
+    TeamInfo(String uuid, String name, double tick) {
+        leaderUuid = uuid;
+        leaderName = Strings.stripColors(name);
+        createdTick = tick;
     }
 
     public static boolean isPlayerTeam(Team team) {
@@ -27,9 +36,11 @@ public class TeamInfo {
         return leaderUuid;
     }
 
-    public void setLeaderUuid(String uuid) {
-        leaderUuid = uuid;
+    public void clearLeader() {
+        leaderUuid = null;
+        leaderName = null;
     }
+
     public void setLeader(Player leader) {
         leaderUuid = leader.uuid();
         leaderName = Strings.stripColors(leader.name);
@@ -53,5 +64,33 @@ public class TeamInfo {
 
     public void setRating(float rating) {
         this.rating = rating;
+        if (rating > maxRating) {
+            maxRating = rating;
+            losses.clear();
+        }
+    }
+
+    public float getMaxRating() {
+        return maxRating;
+    }
+
+    public void addLoss(Team attacker, float points) {
+        losses.increment(attacker, 0f, points);
+    }
+
+    public void forgetAttacker(Team attacker) {
+        losses.remove(attacker, 0f);
+    }
+
+    public Team mainAttacker() {
+        Team best = null;
+        float most = 0f;
+        for (ObjectFloatMap.Entry<Team> entry : losses) {
+            if (entry.value > most) {
+                most = entry.value;
+                best = entry.key;
+            }
+        }
+        return best;
     }
 }

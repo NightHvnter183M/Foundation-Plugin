@@ -33,7 +33,7 @@ import static mindustry.Vars.*;
 
 public class Main extends Plugin {
 
-    private Boolean isPause = false;
+    private boolean isPause = false;
     private static final Team DEFAULT_TEAM = Team.derelict;
     private static final float MIN_CORE_DISTANCE = 150f;
     private final Seq<HelpEntry> helpEntries = new Seq<>();
@@ -49,7 +49,9 @@ public class Main extends Plugin {
         Restart.init();
         MenuManager.init();
         TeamDestroyTracker.init();
+        PointsManager.init();
         PayloadWeapons.init();
+        PayloadCapacity.init();
         LeaderBoardManager.init();
         Blocks.coreShard.unitCapModifier = 1;
         Blocks.coreFoundation.unitCapModifier = 2;
@@ -60,11 +62,12 @@ public class Main extends Plugin {
         // (The vanilla PvP assigner would first put them into the team with the fewest players.)
         netServer.assigner = (player, players) -> {
             Team saved = Cache.playerTeams.get(player.uuid());
-            return saved != null && saved.active() ? saved : DEFAULT_TEAM;
+            return !roundEnding && saved != null && Cache.teamsInfo.containsKey(saved) && saved.active() ? saved : DEFAULT_TEAM;
         };
 
         // All of this belongs to one round: team ids are reused on the next map
         Events.on(EventType.ResetEvent.class, event -> {
+            roundEnding = false;
             Cache.teamsInfo.clear();
             Cache.teamRequests.clear();
             Cache.playerTeams.clear();
@@ -78,35 +81,34 @@ public class Main extends Plugin {
             @Override
             public void run() {
                 Time.runTask(60f, this);
-                // the panel under the minimap and the labels over cores and wave spawns
+                if (!state.isGame()) return;
+                // the panel under the minimap
                 Hud.update();
-                PointsManager.updateRatings();
+                if (roundEnding || state.isPaused()) return;
                 updateMOTD();
                 if (maxTime > 0) {
                     maxTime--;
                 } else if (maxTime == 0) {
-                    maxTime = -1;
-                    Restart.DoingRestart();
+                    Restart.doRestart();
                 }
             }
         });
 
-        // When the game ends, we destroy the center core and put all the players into
-        // team derelict
-        Events.on(EventType.GameOverEvent.class, event -> {
-            Groups.player.each(p -> p.team(Team.all[0]));
-        });
+        Events.on(EventType.GameOverEvent.class, event -> Restart.endRound());
 
         // When a player joins the server (their team was already chosen by netServer.assigner)
         Events.on(EventType.PlayerJoin.class, event -> {
             Player pl = event.player;
-            MenuManager.showGuide(pl);
+            if (!roundEnding) {
+                MenuManager.claimLeadership(pl);
+                MenuManager.showGuide(pl);
+            }
             // they may be back in their team: its members changed
             MenuManager.refreshTeamPanels();
             //unpausing server if it was paused
             if (isPause || state.isPaused()) {
                 state.set(GameState.State.playing);
-                isPause = false; //why?
+                isPause = false;
                 Log.info("Server's been unpaused");
             }
         });
@@ -115,7 +117,7 @@ public class Main extends Plugin {
             Player pl = event.player;
             Team team = pl.team();
             // Remember the team only while it is alive: later its id can be given to a new team
-            if (TeamInfo.isPlayerTeam(team) && team.active()) {
+            if (!roundEnding && Cache.teamsInfo.containsKey(team) && team.active()) {
                 Cache.playerTeams.put(pl.uuid(), team);
             } else {
                 Cache.playerTeams.remove(pl.uuid());
@@ -130,16 +132,16 @@ public class Main extends Plugin {
             // the player is removed after this event: refresh the panels once they are gone
             Core.app.post(MenuManager::refreshTeamPanels);
             //pausing server
-            if(Groups.player.size() == 1) {
+            if (Groups.player.size() == 1) {
                 state.set(GameState.State.paused);
-                isPause = true; //whyy?
+                isPause = true;
                 Log.info("Server is paused");
             }
         });
 
         Events.on(EventType.UnitSpawnEvent.class, event -> {
             if (event.unit != null && event.unit.team == Team.crux) {
-                event.unit.controller(new DynamicCruxAi.dynamicCruxAI());
+                event.unit.controller(new DynamicCruxAi.CruxController());
             }
         });
 
@@ -147,7 +149,7 @@ public class Main extends Plugin {
         Events.on(EventType.TapEvent.class, event -> {
             Player player = event.player;
             Tile tile = event.tile;
-            if (tile == null || player.team() != DEFAULT_TEAM) return;
+            if (roundEnding || tile == null || player.team() != DEFAULT_TEAM) return;
             if (!isValidSpawn(tile, MIN_CORE_DISTANCE)) {
                 player.sendMessage(Localisation.local(player, "tooCloseCoreWarning"));
                 return;
@@ -164,34 +166,37 @@ public class Main extends Plugin {
                 return;
             }
             // Always a fresh TeamInfo: this id may have belonged to an eliminated team
-            Cache.teamsInfo.put(newTeam, new TeamInfo(player));
+            TeamInfo info = new TeamInfo(player);
+            Cache.teamsInfo.put(newTeam, info);
+            teamRequests.remove(player.uuid());
             tile.setNet(Blocks.coreNucleus, newTeam, 0);
-            Time.run(1f, () -> giveStartingResources(newTeam));
+            info.setRating(PointsManager.rating(newTeam));
+            Time.run(1f, () -> {
+                if (!roundEnding && Cache.teamsInfo.get(newTeam) == info) giveStartingResources(newTeam);
+            });
             player.team(newTeam);
             MenuManager.refreshTeamPanels();
         });
-        // Replacing vault with core sharped
+        // Replace a vault with a shard only if there is still room for it next tick.
         Events.on(EventType.BlockBuildEndEvent.class, event -> {
-            if (event.breaking || event.tile == null || event.tile.block() == null) return;
-//            if (event.tile.block() == Blocks.coreNucleus || event.tile.block() == Blocks.coreFoundation) {
-//                event.team.data().unitCap = Math.min(event.team.data().unitCap, 500);
-//                return;
-//            }
-            if (event.tile.block() != Blocks.vault) return;
-
+            if (roundEnding || event.breaking || event.tile == null || event.tile.block() != Blocks.vault) return;
             Team builderTeam = event.team;
             Tile tile = event.tile;
 
-            if (nearEnemyCore(tile, MIN_CORE_DISTANCE, builderTeam)) return;
+            TeamInfo info = Cache.teamsInfo.get(builderTeam);
+            var vault = tile.build;
+            if (info == null || nearEnemyCore(tile, MIN_CORE_DISTANCE, builderTeam)) return;
 
             Time.run(1f, () -> {
                 // During this tick the vault may have been removed or the team eliminated
-                if (tile.block() != Blocks.vault || tile.team() != builderTeam || !builderTeam.active()) return;
+                if (roundEnding || tile.build != vault || tile.block() != Blocks.vault || tile.team() != builderTeam) return;
+                if (Cache.teamsInfo.get(builderTeam) != info || !TeamDestroyTracker.hasMainCore(builderTeam)) return;
+                if (nearEnemyCore(tile, MIN_CORE_DISTANCE, builderTeam)) return;
                 tile.setNet(Blocks.coreShard, builderTeam, 0);
             });
         });
-        //Killing team is now in teamDestroyTracker.java
         Events.on(EventType.PlayEvent.class, event -> {
+            roundEnding = false;
             maxTime = 10800;
             state.rules.pvp = true;
             state.rules.pvpAutoPause = false;
@@ -211,16 +216,25 @@ public class Main extends Plugin {
             state.rules.polygonCoreProtection = false;
             // starting items are given to every new core in giveStartingResources()
             Call.setRules(state.rules);
-            Time.run(2f, () -> {
-                Groups.build.each(b -> b instanceof CoreBlock.CoreBuild, b -> b.tile.removeNet());
-                Groups.player.each(p -> p.team(Team.all[0]));
+            // Only remove cores that were already on the map when play started.
+            Seq<CoreBlock.CoreBuild> mapCores = new Seq<>();
+            Groups.build.each(b -> {
+                if (b instanceof CoreBlock.CoreBuild core) mapCores.add(core);
             });
-            if(isPause){
-                if(Groups.player.isEmpty()){
+            Groups.player.each(p -> {
+                p.clearUnit();
+                p.team(DEFAULT_TEAM);
+            });
+            Time.run(2f, () -> {
+                for (var core : mapCores) {
+                    if (core.isValid() && world.tile(core.tile.pos()) == core.tile) core.tile.removeNet();
+                }
+            });
+            if (isPause) {
+                if (Groups.player.isEmpty()) {
                     state.set(GameState.State.paused);
                     Log.info("server is paused");
-                }
-                else{
+                } else {
                     state.set(GameState.State.playing);
                     isPause = false;
                     Log.info("server is unpaused");
@@ -241,7 +255,7 @@ public class Main extends Plugin {
         }
     }
 
-    private void giveStartingResources(Team team){// Null-check is necessary.
+    private void giveStartingResources(Team team) {
         if (team.core() == null) return;
         // Built here, not in a static field: the plugin class is loaded before game content exists,
         // so Items.copper etc. would still be null in a static initializer
@@ -254,35 +268,14 @@ public class Main extends Plugin {
         for (ItemStack stack : startItems) {
             team.core().items.set(stack.item, stack.amount);
         }
-        // It wasn't working anyways iirc lol
-//        int bonus = getTeamResourceBonus();
-//        team.core().items.add(Items.copper, bonus + 600);
-//        team.core().items.add(Items.lead, bonus);
-//        if (maxTime < 150) team.core().items.add(Items.graphite, Math.max(0, bonus - 200));
-//        if (maxTime < 150) team.core().items.add(Items.beryllium, Math.max(0, bonus - 200));
-//        if (maxTime < 300) team.core().items.add(Items.silicon, Math.max(0, bonus - 200));
-//        if (maxTime < 300) team.core().items.add(Items.metaglass, Math.max(0, bonus - 200));
-//        if (maxTime < 600) team.core().items.add(Items.titanium, Math.max(0, bonus - 500));
-//        if (maxTime < 900) team.core().items.add(Items.thorium, Math.max(0, bonus - 1000));
-//        if (maxTime < 900) team.core().items.add(Items.plastanium, Math.max(0, bonus - 1000));
-    }
-    private int getTeamResourceBonus() {
-        int elapsed = 10800 - maxTime;
-
-        return Math.min(
-                10000,
-                elapsed / 600 * 1000
-        );
     }
 
-
+    @Override
     public void registerClientCommands(CommandHandler handler) {
-        CommandHandler.CommandRunner<Player> restartCom =(args, player) -> {
-            if(Groups.player.size() == 1) Restart.DoingRestart();
-            else Restart.AddVotes(player);
-        };
+        CommandHandler.CommandRunner<Player> restartCom = (args, player) -> Restart.addVote(player);
 
         CommandHandler.CommandRunner<Player> destroyCom = (args, player) -> {
+            if (roundEnding) return;
             Tile tile = player.tileOn();
             // Only a building of your own team (spectators can't destroy anything).
             // If it was the team's last nucleus/foundation, TeamDestroyTracker eliminates the team as usual.
@@ -321,7 +314,7 @@ public class Main extends Plugin {
                 player.sendMessage("[red]Access denied.");
                 return;
             }
-            Restart.DoingRestart();
+            Restart.doRestart();
         };
 
         CommandHandler.CommandRunner<Player> cTeamCom = (args, player) -> {
@@ -344,19 +337,18 @@ public class Main extends Plugin {
                     return;
                 }
             }
-            target.team(Team.all[teamId]);
+            MenuManager.adminChangeTeam(target, Team.all[teamId]);
         };
 
-        ///And finally registering commands with previous logic(kill me, please)
         // No "t" and "a" aliases: those are the vanilla team and admin chat,
         // and the client's team chat mode sends its messages as "/t ..."
         helpEntries.clear();
         addCommand(handler, "Back to lobby/Перейти в лобби", lobbyCom, "lobby", "back");
         addCommand(handler,"Restart the game/Перезапустить игру", restartCom, "restart", "r");
         addCommand(handler, "Destroy your building/Уничтожить строение", destroyCom, "destroy", "dr");
-        addCommand(handler, "Destroys all your buildings and sends you to spectators/Уничтожает все постройки команды и переводит в наблюдателей", spectateCom, "spectate", "s", "gg", "die");
-        ///  NOTE: join/accept/deny now open the same team panel
-        addCommand(handler, "Teams: members, requests, joining/Команды: участники, заявки, вступление", teamCom, "team", "tm", "join", "j", "accept", "ac",  "deny", "d");
+        addCommand(handler, "Leave your team (leaders confirm surrender)/Выйти из команды (лидер подтверждает сдачу)", spectateCom, "spectate", "s", "gg", "die");
+        // join/accept/deny now open the same team panel
+        addCommand(handler, "Teams: members, requests, joining/Команды: участники, заявки, вступление", teamCom, "team", "join", "j", "accept", "deny", "d");
         addCommand(handler, "Show a leaderboard/Показать лидерборд игроков", topCom, "top", "leaderboard", "lb");
         addCommand(handler, "Guide/Гайд по серверу", guideCom, "guide");
         addCommand(handler, "Check leaderboard position/Узнать место в топе", rankCom, "rank", "place", "pl");
@@ -366,14 +358,14 @@ public class Main extends Plugin {
         handler.register("help", "[page]", "Commands", this::sendHelp);
     }
     private static void spectateCommand(Player player) {
+        if (roundEnding) return;
         Team playerTeam = player.team();
         if (playerTeam == DEFAULT_TEAM) return;
         TeamInfo info = Cache.teamsInfo.get(playerTeam);
         if (info != null && info.isLeader(player)) {
-            TeamDestroyTracker.surrenderTeam(playerTeam);
+            MenuManager.confirmSurrender(player);
         } else {
-            player.team(DEFAULT_TEAM);
-            if (player.unit() != null) player.unit().kill();
+            MenuManager.changeTeam(player, DEFAULT_TEAM);
         }
     }
 
@@ -386,22 +378,22 @@ public class Main extends Plugin {
     }
 
 
+    @Override
     public void registerServerCommands(CommandHandler handler) {
-        // Register commands for server here
-        handler.register("restart", "Restarts the game", args -> Restart.DoingRestart());
+        handler.register("restart", "Restarts the game", args -> Restart.doRestart());
     }
 
     // creating a new team; null if every player team id is taken
     public Team takeNewTeam() {
         for (Team team : Team.all) {
-            if (TeamInfo.isPlayerTeam(team) && !team.active()) {
-                return team;
-            }
+            if (!TeamInfo.isPlayerTeam(team) || team.active() || Cache.teamsInfo.containsKey(team)) continue;
+            // destroyToDerelict kills units over several ticks. Old shots can still deal damage too.
+            if (team.data().unitCount > 0 || Groups.bullet.contains(b -> b.team == team)) continue;
+            return team;
         }
         return null;
     }
 
-    //Now it checks only cores, no all the buildings over the map
     private boolean nearAnyCore(Tile tile, float distance) {
         float x = tile.worldx(), y = tile.worldy();
         float radius = distance * tilesize;

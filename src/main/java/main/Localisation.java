@@ -71,7 +71,7 @@ public class Localisation {
                 Log.err("Error loading localisation: " + fileName, e);
             }
         } else {
-            Log.warn("Localisation not fount: " + fileName);
+            Log.warn("Localisation not found: " + fileName);
         }
     }
 }

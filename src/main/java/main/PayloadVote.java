@@ -40,12 +40,22 @@ public class PayloadVote {
                 return;
             }
             show(player);
-            Groups.player.each(p -> p != player, p -> menu.update(p, "choice", choice(p)));
+            Groups.player.each(p -> p != player && menu.isOpen(p), p -> menu.update(p, "choice", choice(p)));
         });
 
         Events.on(EventType.PlayerJoin.class, event -> Core.app.post(() -> {
             if (voting && event.player.isAdded()) show(event.player);
         }));
+        Events.on(EventType.PlayerLeave.class, event -> {
+            menu.forget(event.player);
+            if (!voting) return;
+            votes.remove(event.player.uuid(), -1);
+            Core.app.post(() -> {
+                if (!voting) return;
+                if (!Groups.player.isEmpty() && votes.size == Groups.player.size()) finish();
+                else Groups.player.each(menu::isOpen, p -> menu.update(p, "choice", choice(p)));
+            });
+        });
         Events.on(EventType.ResetEvent.class, event -> cancel());
     }
 
@@ -71,7 +81,7 @@ public class PayloadVote {
 
     private static void start() {
         startTask = null;
-        if (!state.isGame()) return;
+        if (!state.isGame() || Resources.roundEnding) return;
 
         voting = true;
         votes.clear();
@@ -126,7 +136,7 @@ public class PayloadVote {
         return new int[]{yes, no};
     }
 
-    private static void cancel() {
+    static void cancel() {
         if (startTask != null) startTask.cancel();
         if (finishTask != null) finishTask.cancel();
         startTask = null;

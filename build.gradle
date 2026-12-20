@@ -4,15 +4,23 @@ plugins {
 }
 
 
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(17)
+}
+
 group = 'main'
 version = '2.0'
 
 repositories {
     mavenCentral()
-    maven { url 'https://raw.githubusercontent.com/Zelaux/MindustryRepo/master/repository' }
-    maven { url 'https://www.jitpack.io' }
+    maven { url = 'https://raw.githubusercontent.com/Zelaux/MindustryRepo/master/repository' }
+    maven { url = 'https://www.jitpack.io' }
 }
 
+
+configurations {
+    testImplementation.extendsFrom compileOnly
+}
 
 dependencies {
     testImplementation platform('org.junit:junit-bom:5.10.0')
@@ -24,6 +32,15 @@ dependencies {
     }
     compileOnly "com.github.Anuken.Arc:arc-core:$mindustryVersion"
     implementation "org.xerial:sqlite-jdbc:3.46.0.0"
+}
+
+// The server needs SQLite even when the plugin is built with "build".
+jar {
+    enabled = false
+}
+
+assemble {
+    dependsOn tasks.named('shadowJar')
 }
 
 shadowJar {

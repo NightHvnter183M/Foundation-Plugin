@@ -17,7 +17,7 @@ import mindustry.world.Tile;
 
 public class DynamicCruxAi {
 
-    public static class dynamicCruxAI extends AIController {
+    public static class CruxController extends AIController {
 
         // The centre of the enemy main cores is the same for every crux unit,
         // so it is computed once per stratUpdateTime for all of them.
@@ -110,7 +110,8 @@ public class DynamicCruxAi {
         // The base AI picks a new main target every 40-90 ticks; keep it on ours while it is in range
         @Override
         public Teamc findMainTarget(float x, float y, float range, boolean air, boolean ground) {
-            if (isValidTarget(currentTarget) && currentTarget.within(x, y, range)) {
+            if (isValidTarget(currentTarget) && currentTarget.within(x, y, range)
+                    && (currentTarget instanceof Unit u ? u.checkTarget(air, ground) : ground)) {
                 return currentTarget;
             }
             return super.findMainTarget(x, y, range, air, ground);
@@ -248,7 +249,7 @@ public class DynamicCruxAi {
             if (target == unit) {
                 return false;
             }
-            if (!isEnemyTeam(target.team())) {
+            if (!isEnemyTeam(target.team()) || !unit.canTarget(target)) {
                 return false;
             }
             return !Units.invalidateTarget(target, unit.team, unit.x, unit.y);
@@ -257,7 +258,8 @@ public class DynamicCruxAi {
 
             Teamc bestTarget = null;
             float bestScore = Float.NEGATIVE_INFINITY;
-            Building building = Units.findEnemyTile(unit.team, unit.x, unit.y, aggRad, tile -> isEnemyTeam(tile.team()));
+            Building building = unit.type.targetGround
+                    ? Units.findEnemyTile(unit.team, unit.x, unit.y, aggRad, tile -> isEnemyTeam(tile.team())) : null;
             if (building != null) {
                 float score = scoreTarget(building);
                 if (score > bestScore) {
@@ -275,7 +277,7 @@ public class DynamicCruxAi {
                 }
             }
             for (var data : Vars.state.teams.getActive()) {
-                if (!isEnemyTeam(data.team)) {
+                if (!unit.type.targetGround || !isEnemyTeam(data.team)) {
                     continue;
                 }
                 for (var core : data.cores) {
@@ -292,12 +294,7 @@ public class DynamicCruxAi {
                     }
                 }
             }
-            if (bestTarget == null) {
-                bestTarget = Units.findEnemyTile(unit.team, unit.x, unit.y, Float.MAX_VALUE, tile -> isEnemyTeam(tile.team()));
-            }
-            if (bestTarget == null) {
-                bestTarget = Units.closest(null, unit.x, unit.y, Float.MAX_VALUE, u -> isValidTarget(u) && !u.dead);
-            }
+            // No local targets or main cores: keep moving along the lane.
             return bestTarget;
         }
 

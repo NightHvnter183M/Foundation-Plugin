@@ -35,7 +35,7 @@ public final class Ui {
 
     public static Player onlineLeader(Team team) {
         TeamInfo info = Cache.teamsInfo.get(team);
-        return info == null ? null : Groups.player.find(info::isLeader);
+        return info == null ? null : Groups.player.find(p -> p.team() == team && info.isLeader(p));
     }
 
     public static String time(int seconds) {

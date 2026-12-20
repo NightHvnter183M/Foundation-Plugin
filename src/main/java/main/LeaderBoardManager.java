@@ -79,7 +79,7 @@ public class LeaderBoardManager {
         Runtime.getRuntime().addShutdownHook(new Thread(LeaderBoardManager::shutdown, "Foundation-DB-shutdown"));
     }
 
-    public static void addPoints(Seq<PointsEntry> entries) {
+    public static void addPoints(Seq<PointsEntry> entries, Runnable onSaved) {
         if (entries.isEmpty()) return;
         PointsEntry[] batch = entries.toArray(PointsEntry.class);
         String sql = "INSERT INTO players(uuid, name, points) VALUES(?, ?, ?) " +
@@ -100,6 +100,7 @@ public class LeaderBoardManager {
                     }
                     pstmt.executeBatch();
                     connection.commit();
+                    Core.app.post(onSaved);
                 } catch (SQLException e) {
                     connection.rollback();
                     throw e;
@@ -128,18 +129,22 @@ public class LeaderBoardManager {
         });
     }
 
+    static final String TOP_SQL = "SELECT uuid, name, points, RANK() OVER (ORDER BY points DESC) AS position " +
+            "FROM players ORDER BY points DESC, uuid LIMIT ?";
+    static final String RANK_SQL = "SELECT points, name, " +
+            "(SELECT COUNT(*) + 1 FROM players WHERE points > p.points) AS position " +
+            "FROM players p WHERE uuid = ?";
+
     private static List<Player> queryTop(int limit) {
         List<Player> list = new ArrayList<>();
-        String sql = "SELECT uuid, name, points FROM players ORDER BY points DESC LIMIT ?";
 
         try {
             Connection connection = getConnection();
-            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+            try (PreparedStatement pstmt = connection.prepareStatement(TOP_SQL)) {
                 pstmt.setInt(1, limit);
                 try (ResultSet rs = pstmt.executeQuery()) {
-                    int position = 1;
                     while (rs.next()) {
-                        list.add(new Player(rs.getString("uuid"), rs.getString("name"), rs.getInt("points"), position++));
+                        list.add(new Player(rs.getString("uuid"), rs.getString("name"), rs.getInt("points"), rs.getInt("position")));
                     }
                 }
             }
@@ -150,13 +155,9 @@ public class LeaderBoardManager {
     }
 
     private static Player queryPlayerStats(String uuid) {
-        String sql = "SELECT points, name, " +
-                "(SELECT COUNT(*) + 1 FROM players WHERE points > p.points) AS position " +
-                "FROM players p WHERE uuid = ?";
-
         try {
             Connection connection = getConnection();
-            try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+            try (PreparedStatement pstmt = connection.prepareStatement(RANK_SQL)) {
                 pstmt.setString(1, uuid);
                 try (ResultSet rs = pstmt.executeQuery()) {
                     if (rs.next()) {
